@@ -1,0 +1,144 @@
+<!DOCTYPE html>
+<!--
+  GGJ STARTER KIT — generic reusable systems only (wave spawning, pick-1-of-3 upgrades,
+  touch + keyboard/mouse + gamepad input). Placeholder shapes. NO story/levels/theme content.
+  PRE-MADE CONTENT RULE (GGJ): pre-made code/art/audio/models may only be used if publicly
+  available at least one month before the jam. Publish this file publicly ASAP, note the date,
+  and CREDIT it (and all third-party/AI content) on your jam game page. If in doubt, rebuild
+  these systems fresh during the jam or ask your site organisers. Jam games: CC BY-NC-SA.
+  Sections: TUNE / INPUT / WAVES / UPGRADES / GAME — strip & retheme freely.
+-->
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<title>GGJ Starter Kit — Waves + Upgrades + Input</title>
+<style>
+ html,body{margin:0;height:100%;background:#0b1020;color:#e8f0ff;font-family:system-ui,sans-serif;overflow:hidden}
+ #wrap{position:relative;width:100%;height:100%} canvas{display:block;width:100%;height:100%;touch-action:none}
+ #hud{position:absolute;top:8px;left:10px;right:10px;display:flex;justify-content:space-between;font-weight:700;text-shadow:0 1px 3px #000;pointer-events:none}
+ #hud button{pointer-events:auto;background:#1c2a4a;color:#fff;border:1px solid #3a5a9a;border-radius:8px;padding:6px 12px}
+ #overlay{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:rgba(5,8,18,.78);text-align:center;padding:20px}
+ #overlay h1{margin:0;font-size:28px} #overlay p{margin:0;max-width:520px;line-height:1.45;color:#bcd}
+ .cards{display:flex;gap:12px;flex-wrap:wrap;justify-content:center}
+ .card{background:#16233f;border:2px solid #3a5a9a;border-radius:12px;padding:16px;width:150px;cursor:pointer}
+ .card:hover{border-color:#19e3c2} .card b{display:block;font-size:17px;margin-bottom:6px} .card span{color:#bcd;font-size:13px}
+ .big{background:#19e3c2;color:#04241d;border:0;border-radius:10px;padding:12px 28px;font-size:18px;font-weight:800;cursor:pointer}
+ #joy{position:absolute;left:22px;bottom:22px;width:110px;height:110px;border:2px solid rgba(255,255,255,.35);border-radius:50%;display:none}
+ #stick{position:absolute;left:35px;top:35px;width:40px;height:40px;background:rgba(255,255,255,.55);border-radius:50%}
+</style></head><body><div id="wrap">
+<canvas id="cv"></canvas>
+<div id="hud"><div id="stats">HP 100 · Wave 1 · Score 0</div>
+<div><button id="muteBtn">🔊</button> <button id="pauseBtn">⏸</button></div></div>
+<div id="joy"><div id="stick"></div></div>
+<div id="overlay"></div>
+</div>
+<script>
+"use strict";
+/* ============ TUNE ============ */
+const TUNE={playerHP:100,playerSpeed:260,fireRate:6,bulletSpeed:520,bulletDmg:10,
+ waveBase:6,waveGrowth:3,enemyHP:20,enemySpeed:85,spawnEvery:0.9,contactDmg:12};
+/* ============ STATE ============ */
+const cv=document.getElementById('cv'),ctx=cv.getContext('2d');
+const statsEl=document.getElementById('stats'),overlay=document.getElementById('overlay');
+let W=0,H=0;function resize(){W=cv.width=innerWidth;H=cv.height=innerHeight}addEventListener('resize',resize);resize();
+let mode='menu',paused=false,muted=false,last=0,score=0,wave=0,toSpawn=0,spawnT=0,fireT=0;
+const P={x:0,y:0,r:16,hp:TUNE.playerHP,speed:TUNE.playerSpeed,dmg:TUNE.bulletDmg,rate:TUNE.fireRate,shots:1};
+let enemies=[],bullets=[];
+/* ============ AUDIO (procedural, mutable) ============ */
+let AC=null;function beep(f,d){if(muted)return;try{AC=AC||new(window.AudioContext||window.webkitAudioContext)();
+ const o=AC.createOscillator(),g=AC.createGain();o.frequency.value=f;g.gain.value=.05;
+ o.connect(g);g.connect(AC.destination);o.start();g.gain.exponentialRampToValueAtTime(.0001,AC.currentTime+d);o.stop(AC.currentTime+d)}catch(e){}}
+/* ============ INPUT: keyboard / mouse / touch joystick / gamepad ============ */
+const keys={},mouse={x:0,y:0,down:false},joyVec={x:0,y:0,active:false};
+addEventListener('keydown',e=>{keys[e.key.toLowerCase()]=true;if(e.key==='p'||e.key==='Escape')togglePause()});
+addEventListener('keyup',e=>keys[e.key.toLowerCase()]=false);
+cv.addEventListener('pointermove',e=>{mouse.x=e.clientX;mouse.y=e.clientY});
+cv.addEventListener('pointerdown',e=>{mouse.x=e.clientX;mouse.y=e.clientY;mouse.down=true});
+addEventListener('pointerup',()=>mouse.down=false);
+const joy=document.getElementById('joy'),stick=document.getElementById('stick');
+if('ontouchstart'in window)joy.style.display='block';
+let joyId=null;
+joy.addEventListener('touchstart',e=>{joyId=e.changedTouches[0].identifier;joyVec.active=true;e.preventDefault()},{passive:false});
+addEventListener('touchmove',e=>{for(const t of e.changedTouches){if(t.identifier!==joyId)continue;
+ const r=joy.getBoundingClientRect(),cx=r.left+55,cy=r.top+55;
+ let dx=(t.clientX-cx)/45,dy=(t.clientY-cy)/45;const m=Math.hypot(dx,dy);if(m>1){dx/=m;dy/=m}
+ joyVec.x=dx;joyVec.y=dy;stick.style.left=(35+dx*32)+'px';stick.style.top=(35+dy*32)+'px'}},{passive:true});
+addEventListener('touchend',e=>{for(const t of e.changedTouches)if(t.identifier===joyId){
+ joyId=null;joyVec.x=joyVec.y=0;joyVec.active=false;stick.style.left='35px';stick.style.top='35px'}});
+function readInput(){let x=0,y=0,fire=false,aimX=mouse.x,aimY=mouse.y;
+ if(keys['a']||keys['arrowleft'])x-=1;if(keys['d']||keys['arrowright'])x+=1;
+ if(keys['w']||keys['arrowup'])y-=1;if(keys['s']||keys['arrowdown'])y+=1;
+ if(joyVec.active){x+=joyVec.x;y+=joyVec.y;fire=true;
+   let best=null,bd=1e9;for(const e of enemies){const d=(e.x-P.x)**2+(e.y-P.y)**2;if(d<bd){bd=d;best=e}}
+   if(best){aimX=best.x;aimY=best.y}else fire=false}
+ const gp=navigator.getGamepads&&[...navigator.getGamepads()].find(g=>g&&g.connected);
+ if(gp){const dz=v=>Math.abs(v)>.18?v:0;x+=dz(gp.axes[0]||0);y+=dz(gp.axes[1]||0);
+   const rx=dz(gp.axes[2]||0),ry=dz(gp.axes[3]||0);
+   if(rx||ry){aimX=P.x+rx*200;aimY=P.y+ry*200;fire=true}
+   if(gp.buttons[7]&&gp.buttons[7].pressed)fire=true}
+ if(mouse.down)fire=true;
+ const m=Math.hypot(x,y);if(m>1){x/=m;y/=m}
+ return{x,y,fire,aimX,aimY}}
+/* ============ WAVES ============ */
+function startWave(n){wave=n;toSpawn=TUNE.waveBase+(n-1)*TUNE.waveGrowth;spawnT=0;mode='play';overlay.style.display='none'}
+function spawnEnemy(){const a=Math.random()*Math.PI*2,d=Math.max(W,H)*0.55;
+ enemies.push({x:P.x+Math.cos(a)*d,y:P.y+Math.sin(a)*d,r:14,
+  hp:TUNE.enemyHP*(1+(wave-1)*0.25),speed:TUNE.enemySpeed*(0.85+Math.random()*0.4)})}
+/* ============ UPGRADES (pick 1 of 3) ============ */
+const UPGRADES=[
+ {name:'+Damage',desc:'Bullets hit 50% harder',apply:()=>P.dmg*=1.5},
+ {name:'+Fire Rate',desc:'Shoot 40% faster',apply:()=>P.rate*=1.4},
+ {name:'+Speed',desc:'Move 20% faster',apply:()=>P.speed*=1.2},
+ {name:'+Heal 40',desc:'Restore 40 HP',apply:()=>P.hp=Math.min(TUNE.playerHP,P.hp+40)},
+ {name:'+Split Shot',desc:'+1 projectile per shot',apply:()=>P.shots++},
+ {name:'+Max HP',desc:'+25 max HP and heal 25',apply:()=>{TUNE.playerHP+=25;P.hp+=25}}];
+function offerUpgrades(){mode='upgrade';
+ const picks=[...UPGRADES].sort(()=>Math.random()-.5).slice(0,3);
+ overlay.innerHTML='<h1>Wave '+wave+' cleared!</h1><p>Pick 1 upgrade</p><div class="cards">'+
+  picks.map((u,i)=>'<div class="card" data-i="'+i+'"><b>'+u.name+'</b><span>'+u.desc+'</span></div>').join('')+'</div>';
+ overlay.style.display='flex';
+ overlay.querySelectorAll('.card').forEach(c=>c.onclick=()=>{picks[+c.dataset.i].apply();beep(880,.15);startWave(wave+1)})}
+/* ============ GAME ============ */
+function reset(){score=0;enemies=[];bullets=[];P.x=W/2;P.y=H/2;P.hp=TUNE.playerHP=100;
+ P.speed=TUNE.playerSpeed;P.dmg=TUNE.bulletDmg;P.rate=TUNE.fireRate;P.shots=1}
+function showMenu(){mode='menu';overlay.style.display='flex';
+ overlay.innerHTML='<h1>GGJ Starter Kit</h1><p>Generic template: waves, upgrades, touch + keyboard/mouse + gamepad. '+
+ 'Placeholder shapes only — retheme everything during the jam.<br>WASD / joystick / left stick move · mouse / right stick aim &amp; fire · P pause</p>'+
+ '<button class="big" id="startBtn">START</button>';
+ document.getElementById('startBtn').onclick=()=>{reset();startWave(1)}}
+function gameOver(){mode='over';overlay.style.display='flex';
+ overlay.innerHTML='<h1>Game Over</h1><p>Wave '+wave+' · Score '+score+'</p><button class="big" id="againBtn">PLAY AGAIN</button>';
+ document.getElementById('againBtn').onclick=()=>{reset();startWave(1)}}
+function togglePause(){if(mode!=='play')return;paused=!paused;
+ document.getElementById('pauseBtn').textContent=paused?'▶':'⏸'}
+document.getElementById('pauseBtn').onclick=togglePause;
+document.getElementById('muteBtn').onclick=e=>{muted=!muted;e.target.textContent=muted?'🔇':'🔊'};
+function step(dt){if(mode!=='play'||paused)return;
+ const inp=readInput();P.x=Math.max(P.r,Math.min(W-P.r,P.x+inp.x*P.speed*dt));
+ P.y=Math.max(P.r,Math.min(H-P.r,P.y+inp.y*P.speed*dt));
+ fireT-=dt;
+ if(inp.fire&&fireT<=0){fireT=1/P.rate;const base=Math.atan2(inp.aimY-P.y,inp.aimX-P.x);
+  for(let i=0;i<P.shots;i++){const a=base+(i-(P.shots-1)/2)*0.12;
+   bullets.push({x:P.x,y:P.y,vx:Math.cos(a)*TUNE.bulletSpeed,vy:Math.sin(a)*TUNE.bulletSpeed,r:4})}beep(620,.05)}
+ if(toSpawn>0){spawnT-=dt;if(spawnT<=0){spawnT=TUNE.spawnEvery;spawnEnemy();toSpawn--}}
+ for(const b of bullets){b.x+=b.vx*dt;b.y+=b.vy*dt}
+ bullets=bullets.filter(b=>b.x>-20&&b.x<W+20&&b.y>-20&&b.y<H+20);
+ for(const e of enemies){const a=Math.atan2(P.y-e.y,P.x-e.x);e.x+=Math.cos(a)*e.speed*dt;e.y+=Math.sin(a)*e.speed*dt;
+  if(Math.hypot(e.x-P.x,e.y-P.y)<e.r+P.r){P.hp-=TUNE.contactDmg*dt*4;beep(140,.08)}}
+ for(const b of bullets)for(const e of enemies)
+  if(Math.hypot(b.x-e.x,b.y-e.y)<b.r+e.r){e.hp-=P.dmg;b.x=-999;if(e.hp<=0){score+=10;beep(330,.08)}}
+ enemies=enemies.filter(e=>e.hp>0);
+ if(P.hp<=0){P.hp=0;gameOver();return}
+ if(toSpawn===0&&enemies.length===0)offerUpgrades();
+ statsEl.textContent='HP '+Math.ceil(P.hp)+' · Wave '+wave+' · Score '+score+' · Enemies '+(enemies.length+toSpawn)}
+function draw(){ctx.fillStyle='#0b1020';ctx.fillRect(0,0,W,H);
+ ctx.strokeStyle='rgba(60,90,160,.25)';for(let x=0;x<W;x+=48){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,H);ctx.stroke()}
+ for(let y=0;y<H;y+=48){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(W,y);ctx.stroke()}
+ ctx.fillStyle='#ffd166';for(const b of bullets){ctx.beginPath();ctx.arc(b.x,b.y,b.r,0,7);ctx.fill()}
+ ctx.fillStyle='#ef476f';for(const e of enemies){ctx.beginPath();ctx.arc(e.x,e.y,e.r,0,7);ctx.fill()}
+ ctx.fillStyle='#19e3c2';ctx.beginPath();ctx.arc(P.x,P.y,P.r,0,7);ctx.fill();
+ ctx.fillStyle='#04241d';ctx.beginPath();ctx.arc(P.x,P.y,6,0,7);ctx.fill();
+ if(paused){ctx.fillStyle='rgba(0,0,0,.5)';ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#fff';ctx.font='bold 36px system-ui';ctx.textAlign='center';ctx.fillText('PAUSED',W/2,H/2)}}
+function loop(t){const dt=Math.min(.033,(t-last)/1000||0);last=t;step(dt);draw();requestAnimationFrame(loop)}
+P.x=innerWidth/2;P.y=innerHeight/2;showMenu();requestAnimationFrame(loop);
+</script></body></html>
